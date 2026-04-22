@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LLM Sampling Parameters Explorer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+  <style>
+    .chart-container { height: 420px; position: relative; }
+    input[type=range] { accent-color: #6366f1; cursor: pointer; }
+    .pipeline-card { border-left: 4px solid; transition: border-color 0.2s, opacity 0.2s; }
+    .pipeline-card.active  { border-color: #10b981; }
+    .pipeline-card.neutral { border-color: #e5e7eb; opacity: 0.6; }
+    .history-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 3px 10px; border-radius: 9999px;
+      background: #fef3c7; color: #92400e;
+      font-size: 13px; font-weight: 500;
+    }
+    .history-chip button {
+      background: none; border: none; cursor: pointer;
+      color: #b45309; font-weight: bold; padding: 0 2px; line-height: 1;
+      font-size: 15px;
+    }
+    .history-chip button:hover { color: #78350f; }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-900 min-h-screen font-sans">
+
+  <!-- Header -->
+  <header class="bg-white border-b border-gray-200 px-6 py-5">
+    <h1 class="text-2xl font-bold text-gray-900">LLM Sampling Parameters Explorer</h1>
+    <p class="text-gray-500 mt-1 text-sm">Move the sliders to see how each parameter transforms raw logits into a final sampling distribution.</p>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6 space-y-6">
+
+    <!-- Prompt context -->
+    <div class="bg-indigo-50 border border-indigo-200 rounded-lg px-5 py-3 flex flex-wrap items-center gap-3">
+      <span class="text-xs font-semibold text-indigo-400 uppercase tracking-wide">Simulated next-token prediction</span>
+      <p class="text-base font-mono text-indigo-900">"The cat sat on the <span class="bg-indigo-200 px-2 py-0.5 rounded text-indigo-800 font-bold">___</span>"</p>
+      <span class="text-xs text-indigo-400 ml-auto">12 candidate tokens · fixed logits</span>
+    </div>
+
+    <!-- Two-column: controls + chart -->
+    <div class="grid grid-cols-1 lg:grid-cols-5 gap-6">
+
+      <!-- Controls -->
+      <div class="lg:col-span-2 bg-white rounded-xl border border-gray-200 p-5 space-y-5">
+        <h2 class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Sampling Parameters</h2>
+
+        <!-- Temperature -->
+        <div class="space-y-1.5">
+          <div class="flex justify-between items-baseline">
+            <label class="text-sm font-semibold text-gray-700">Temperature</label>
+            <span id="temp-val" class="text-sm font-mono font-bold text-blue-600">1.00</span>
+          </div>
+          <input type="range" id="temp" min="0.01" max="3" step="0.01" value="1" class="w-full">
+          <p class="text-xs text-gray-400">Divides logits before softmax. Low → peaked (greedy). High → flat (random).</p>
+        </div>
+
+        <!-- Top-k -->
+        <div class="space-y-1.5">
+          <div class="flex justify-between items-baseline">
+            <label class="text-sm font-semibold text-gray-700">Top-k</label>
+            <span id="topk-val" class="text-sm font-mono font-bold text-emerald-600">12 (off)</span>
+          </div>
+          <input type="range" id="topk" min="1" max="12" step="1" value="12" class="w-full">
+          <p class="text-xs text-gray-400">Keeps only the k most probable tokens, zeros the rest.</p>
+        </div>
+
+        <!-- Top-p -->
+        <div class="space-y-1.5">
+          <div class="flex justify-between items-baseline">
+            <label class="text-sm font-semibold text-gray-700">Top-p <span class="font-normal text-gray-400">(nucleus)</span></label>
+            <span id="topp-val" class="text-sm font-mono font-bold text-teal-600">1.00 (off)</span>
+          </div>
+          <input type="range" id="topp" min="0.01" max="1" step="0.01" value="1" class="w-full">
+          <p class="text-xs text-gray-400">Keeps smallest set of tokens whose cumulative prob ≥ p.</p>
+        </div>
+
+        <!-- Min-p -->
+        <div class="space-y-1.5">
+          <div class="flex justify-between items-baseline">
+            <label class="text-sm font-semibold text-gray-700">Min-p</label>
+            <span id="minp-val" class="text-sm font-mono font-bold text-orange-500">0.00 (off)</span>
+          </div>
+          <input type="range" id="minp" min="0" max="1" step="0.01" value="0" class="w-full">
+          <p class="text-xs text-gray-400">Keeps tokens where prob ≥ min-p × max_prob. Adaptive threshold.</p>
+        </div>
+
+        <!-- Typical-p -->
+        <div class="space-y-1.5">
+          <div class="flex justify-between items-baseline">
+            <label class="text-sm font-semibold text-gray-700">Typical-p</label>
+            <span id="typp-val" class="text-sm font-mono font-bold text-purple-600">1.00 (off)</span>
+          </div>
+          <input type="range" id="typp" min="0.01" max="1" step="0.01" value="1" class="w-full">
+          <p class="text-xs text-gray-400">Keeps tokens closest to expected entropy. Can remove the top token.</p>
+        </div>
+
+        <button id="reset-btn" class="w-full text-xs text-gray-400 border border-gray-200 rounded-lg py-2 hover:bg-gray-50 hover:text-gray-600 transition-colors mt-2">
+          Reset all to defaults
+        </button>
+      </div>
+
+      <!-- Chart -->
+      <div class="lg:col-span-3 bg-white rounded-xl border border-gray-200 p-5 flex flex-col">
+        <h2 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-4">Probability Distribution</h2>
+        <div class="chart-container flex-1">
+          <canvas id="chart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Repetition Penalty Panel -->
+    <div class="bg-white rounded-xl border-2 border-amber-200 p-5 space-y-4">
+      <div class="flex flex-wrap items-center gap-3">
+        <h2 class="text-sm font-bold text-gray-700">Repetition Penalty</h2>
+        <span class="text-xs bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full font-medium">
+          Applied in logit-space · before temperature
+        </span>
+      </div>
+
+      <!-- Penalty slider -->
+      <div class="space-y-1.5 max-w-sm">
+        <div class="flex justify-between items-baseline">
+          <label class="text-sm font-semibold text-gray-700">Penalty factor</label>
+          <span id="penalty-val" class="text-sm font-mono font-bold text-amber-600">1.00 (off)</span>
+        </div>
+        <input type="range" id="penalty" min="1" max="2" step="0.05" value="1" class="w-full">
+        <p class="text-xs text-gray-400">
+          For tokens in history: positive logits ÷ penalty, negative logits × penalty. 1.0 = no effect.
+        </p>
+      </div>
+
+      <!-- History chips -->
+      <div>
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-sm font-semibold text-gray-700">
+            Generation History
+            <span class="font-normal text-gray-400">(tokens already sampled)</span>
+          </span>
+          <button id="clear-history-btn" class="text-xs text-red-400 hover:text-red-600 border border-red-200 rounded px-2 py-1 transition-colors">
+            Clear History
+          </button>
+        </div>
+        <div id="history-chips" class="flex flex-wrap gap-2 min-h-[32px] items-center"></div>
+      </div>
+
+      <!-- Effect table (shown when penalty > 1 and history non-empty) -->
+      <div id="penalty-effect" class="hidden">
+        <p class="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Effect on penalized tokens</p>
+        <table class="text-sm w-full max-w-md">
+          <thead>
+            <tr class="text-xs text-gray-400 border-b border-gray-100">
+              <th class="text-left font-medium pb-1">Token</th>
+              <th class="text-right font-medium pb-1">Original logit</th>
+              <th class="text-right font-medium pb-1">Penalized logit</th>
+              <th class="text-right font-medium pb-1">Change</th>
+            </tr>
+          </thead>
+          <tbody id="penalty-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Pipeline cards -->
+    <div>
+      <p class="text-xs text-gray-400 mb-2">
+        Pipeline order: each step feeds into the next. Top-p / min-p / typical are shown in sequence here — in real inference, these are usually used as <em>alternatives</em>.
+      </p>
+      <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div id="card-penalty" class="pipeline-card neutral bg-white rounded-lg p-3">
+          <p class="text-xs font-bold text-gray-700 mb-1">① Rep Penalty</p>
+          <p id="card-penalty-desc" class="text-xs text-gray-400">Inactive (1.0).</p>
+        </div>
+        <div id="card-temp" class="pipeline-card active bg-white rounded-lg p-3">
+          <p class="text-xs font-bold text-gray-700 mb-1">② Temperature</p>
+          <p id="card-temp-desc" class="text-xs text-gray-400">÷ 1.0 → identity.</p>
+        </div>
+        <div id="card-topk" class="pipeline-card neutral bg-white rounded-lg p-3">
+          <p class="text-xs font-bold text-gray-700 mb-1">③ Top-k</p>
+          <p id="card-topk-desc" class="text-xs text-gray-400">All 12 tokens kept.</p>
+        </div>
+        <div id="card-topp" class="pipeline-card neutral bg-white rounded-lg p-3">
+          <p class="text-xs font-bold text-gray-700 mb-1">④ Top-p</p>
+          <p id="card-topp-desc" class="text-xs text-gray-400">p=1.0, all pass.</p>
+        </div>
+        <div id="card-minp" class="pipeline-card neutral bg-white rounded-lg p-3">
+          <p class="text-xs font-bold text-gray-700 mb-1">⑤ Min-p</p>
+          <p id="card-minp-desc" class="text-xs text-gray-400">0.0, disabled.</p>
+        </div>
+        <div id="card-typp" class="pipeline-card neutral bg-white rounded-lg p-3">
+          <p class="text-xs font-bold text-gray-700 mb-1">⑥ Typical</p>
+          <p id="card-typp-desc" class="text-xs text-gray-400">p=1.0, all pass.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Result box -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Sampling Result</h2>
+        <button id="resample-btn" class="text-sm bg-indigo-600 text-white rounded-lg px-5 py-2 hover:bg-indigo-700 active:bg-indigo-800 transition-colors font-semibold">
+          Resample
+        </button>
+      </div>
+      <div>
+        <p class="text-xs font-semibold text-gray-500 mb-2">Active candidates (final distribution after all filters):</p>
+        <div id="result-candidates" class="flex flex-wrap gap-2"></div>
+      </div>
+      <div>
+        <p class="text-xs font-semibold text-gray-500 mb-2">Last 5 samples <span class="font-normal text-gray-400">(added to history on Resample)</span>:</p>
+        <div id="sample-history" class="flex flex-wrap gap-2">
+          <span class="text-xs text-gray-400 italic">Click Resample to generate samples.</span>
+        </div>
+      </div>
+    </div>
+
+  </main>
+
+  <script>
+    // ── Data ──────────────────────────────────────────────────────────────────
+    const TOKENS = ['mat','floor','roof','chair','couch','table','dog','sky','book','wall','sun','moon'];
+    const RAW_LOGITS = [3.2, 2.8, 2.1, 1.9, 1.4, 1.1, 0.6, 0.2, -0.3, -0.5, -1.1, -1.8];
+    const N = TOKENS.length;
+
+    // ── Math ──────────────────────────────────────────────────────────────────
+    function softmax(logits) {
+      const max = Math.max(...logits);
+      const exps = logits.map(l => Math.exp(l - max));
+      const sum = exps.reduce((a, b) => a + b, 0);
+      return exps.map(e => e / sum);
+    }
+
+    function renorm(arr) {
+      const sum = arr.reduce((a, b) => a + b, 0);
+      return sum > 0 ? arr.map(v => v / sum) : arr.slice();
+    }
+
+    function applyRepetitionPenalty(logits, histSet, penalty) {
+      return logits.map((l, i) => {
+        if (!histSet.has(i)) return l;
+        return l > 0 ? l / penalty : l * penalty;
+      });
+    }
+
+    function applyTopK(probs, k) {
+      const sorted = probs.map((p, i) => [p, i]).sort((a, b) => b[0] - a[0]);
+      const mask = new Array(N).fill(false);
+      sorted.slice(0, k).forEach(([, i]) => { mask[i] = true; });
+      const masked = probs.map((p, i) => mask[i] ? p : 0);
+      return { probs: renorm(masked), mask };
+    }
+
+    function applyTopP(probs, topP) {
+      const sorted = probs.map((p, i) => [p, i]).sort((a, b) => b[0] - a[0]);
+      const mask = new Array(N).fill(false);
+      let cumsum = 0;
+      for (const [p, i] of sorted) {
+        if (p === 0) continue;
+        cumsum += p;
+        mask[i] = true;
+        if (cumsum >= topP) break;
+      }
+      const masked = probs.map((p, i) => mask[i] ? p : 0);
+      return { probs: renorm(masked), mask };
+    }
+
+    function applyMinP(probs, minP) {
+      if (minP === 0) return { probs: probs.slice(), mask: probs.map(p => p > 0) };
+      const maxProb = Math.max(...probs);
+      const threshold = minP * maxProb;
+      const mask = probs.map(p => p >= threshold && p > 0);
+      const masked = probs.map((p, i) => mask[i] ? p : 0);
+      return { probs: renorm(masked), mask };
+    }
+
+    function applyTypical(probs, typP) {
+      if (typP >= 1.0) return { probs: probs.slice(), mask: probs.map(p => p > 0) };
+      const H = -probs.reduce((s, p) => p > 0 ? s + p * Math.log(p) : s, 0);
+      const items = probs
+        .map((p, i) => ({ p, i, dev: p > 0 ? Math.abs(-Math.log(p) - H) : Infinity }))
+        .filter(x => x.p > 0)
+        .sort((a, b) => a.dev - b.dev);
+      const mask = new Array(N).fill(false);
+      let cumsum = 0;
+      for (const { p, i } of items) {
+        cumsum += p;
+        mask[i] = true;
+        if (cumsum >= typP) break;
+      }
+      const masked = probs.map((p, i) => mask[i] ? p : 0);
+      return { probs: renorm(masked), mask };
+    }
+
+    function sampleFrom(probs) {
+      let r = Math.random(), cum = 0;
+      for (let i = 0; i < probs.length; i++) {
+        cum += probs[i];
+        if (r < cum) return i;
+      }
+      return probs.length - 1;
+    }
+
+    // ── State ─────────────────────────────────────────────────────────────────
+    const BASE_PROBS = softmax(RAW_LOGITS);
+    const history = new Set();
+    const sampleLog = [];
+
+    // ── Chart ─────────────────────────────────────────────────────────────────
+    const CLRS = {
+      base:     'rgba(99,102,241,0.70)',
+      temp:     'rgba(59,130,246,0.70)',
+      tempPen:  'rgba(249,115,22,0.60)',
+      topkOn:   'rgba(16,185,129,0.70)',
+      topkOff:  'rgba(209,213,219,0.40)',
+      topkPen:  'rgba(249,115,22,0.65)',
+      finalOn:  'rgba(245,158,11,0.85)',
+      finalOff: 'rgba(209,213,219,0.28)',
+      finalPen: 'rgba(234,88,12,0.80)',
+    };
+
+    const chart = new Chart(document.getElementById('chart').getContext('2d'), {
+      type: 'bar',
+      data: {
+        labels: TOKENS,
+        datasets: [
+          {
+            label: 'Base (reference, T=1)',
+            data: BASE_PROBS,
+            backgroundColor: CLRS.base,
+            borderWidth: 0,
+          },
+          {
+            label: 'After rep penalty + temp',
+            data: Array(N).fill(0),
+            backgroundColor: Array(N).fill(CLRS.temp),
+            borderWidth: 0,
+          },
+          {
+            label: 'After top-k',
+            data: Array(N).fill(0),
+            backgroundColor: Array(N).fill(CLRS.topkOn),
+            borderWidth: 0,
+          },
+          {
+            label: 'Final (top-p → min-p → typical)',
+            data: Array(N).fill(0),
+            backgroundColor: Array(N).fill(CLRS.finalOn),
+            borderWidth: 0,
+          },
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'top', labels: { font: { size: 11 }, padding: 10, boxWidth: 14 } },
+          tooltip: {
+            callbacks: {
+              label: ctx => `${ctx.dataset.label}: ${(ctx.parsed.y * 100).toFixed(1)}%`
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: { font: { size: 12, weight: 'bold' } }
+          },
+          y: {
+            min: 0, max: 1,
+            ticks: {
+              callback: v => `${(v * 100).toFixed(0)}%`,
+              stepSize: 0.1,
+              font: { size: 11 }
+            },
+            grid: { color: 'rgba(0,0,0,0.05)' }
+          }
+        },
+        animation: { duration: 150 }
+      }
+    });
+
+    // ── DOM refs ──────────────────────────────────────────────────────────────
+    const $  = id => document.getElementById(id);
+    const tempSlider    = $('temp');
+    const topkSlider    = $('topk');
+    const toppSlider    = $('topp');
+    const minpSlider    = $('minp');
+    const typpSlider    = $('typp');
+    const penaltySlider = $('penalty');
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+    const pct = v => `${(v * 100).toFixed(1)}%`;
+
+    function setCard(id, active, desc) {
+      const el = $(id);
+      el.classList.toggle('active',  active);
+      el.classList.toggle('neutral', !active);
+      $(id + '-desc').textContent = desc;
+    }
+
+    function renderCandidates(finalProbs) {
+      const el = $('result-candidates');
+      const items = finalProbs
+        .map((p, i) => ({ p, i }))
+        .filter(x => x.p > 0.0005)
+        .sort((a, b) => b.p - a.p);
+      if (items.length === 0) {
+        el.innerHTML = '<span class="text-xs text-red-400">No tokens survive current filters.</span>';
+        return;
+      }
+      el.innerHTML = items.map(({ p, i }) =>
+        `<span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-900">
+          <b>${TOKENS[i]}</b>
+          <span class="text-amber-600">${pct(p)}</span>
+        </span>`
+      ).join('');
+    }
+
+    function renderSampleLog() {
+      const el = $('sample-history');
+      if (sampleLog.length === 0) {
+        el.innerHTML = '<span class="text-xs text-gray-400 italic">Click Resample to generate samples.</span>';
+        return;
+      }
+      el.innerHTML = sampleLog.map((idx, n) =>
+        `<span class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-800">
+          <span class="text-indigo-400 font-normal">#${n + 1}</span>
+          <b>${TOKENS[idx]}</b>
+        </span>`
+      ).join('');
+    }
+
+    function renderHistoryChips(penalty) {
+      const el = $('history-chips');
+      el.innerHTML = '';
+
+      if (history.size === 0) {
+        el.innerHTML = '<span class="text-xs text-gray-400 italic">No tokens sampled yet. Click Resample below to add tokens to history.</span>';
+        $('penalty-effect').classList.add('hidden');
+        return;
+      }
+
+      [...history].forEach(idx => {
+        const chip = document.createElement('span');
+        chip.className = 'history-chip';
+        chip.appendChild(document.createTextNode(TOKENS[idx] + ' '));
+        const btn = document.createElement('button');
+        btn.textContent = '×';
+        btn.title = `Remove ${TOKENS[idx]} from history`;
+        btn.addEventListener('click', () => { history.delete(idx); update(); });
+        chip.appendChild(btn);
+        el.appendChild(chip);
+      });
+
+      const effectEl = $('penalty-effect');
+      if (penalty > 1.0) {
+        effectEl.classList.remove('hidden');
+        $('penalty-table-body').innerHTML = [...history].map(idx => {
+          const orig = RAW_LOGITS[idx];
+          const pen  = orig > 0 ? orig / penalty : orig * penalty;
+          const diff = pen - orig;
+          const pctChg = ((diff / Math.abs(orig || 1)) * 100).toFixed(1);
+          const color = diff < 0 ? 'text-red-500' : 'text-green-500';
+          return `<tr class="border-t border-gray-100">
+            <td class="py-1 pr-4 font-semibold text-gray-700">${TOKENS[idx]}</td>
+            <td class="py-1 pr-4 text-right text-gray-500 font-mono">${orig.toFixed(2)}</td>
+            <td class="py-1 pr-4 text-right text-orange-600 font-mono font-semibold">${pen.toFixed(2)}</td>
+            <td class="py-1 text-right font-mono ${color}">${diff > 0 ? '+' : ''}${pctChg}%</td>
+          </tr>`;
+        }).join('');
+      } else {
+        effectEl.classList.add('hidden');
+      }
+    }
+
+    // ── Pipeline runner (also used by Resample) ───────────────────────────────
+    function runPipeline() {
+      const T       = parseFloat(tempSlider.value);
+      const k       = parseInt(topkSlider.value);
+      const topP    = parseFloat(toppSlider.value);
+      const minP    = parseFloat(minpSlider.value);
+      const typP    = parseFloat(typpSlider.value);
+      const penalty = parseFloat(penaltySlider.value);
+
+      const penalizedLogits = applyRepetitionPenalty(RAW_LOGITS, history, penalty);
+      const tempProbs  = softmax(penalizedLogits.map(l => l / T));
+      const { probs: topkProbs,  mask: topkMask  } = applyTopK(tempProbs, k);
+      const { probs: toppProbs,  mask: toppMask  } = applyTopP(topkProbs, topP);
+      const { probs: minpProbs,  mask: minpMask  } = applyMinP(toppProbs, minP);
+      const { probs: finalProbs, mask: typMask   } = applyTypical(minpProbs, typP);
+
+      return { T, k, topP, minP, typP, penalty, tempProbs, topkProbs, finalProbs,
+               topkMask, toppMask, minpMask, typMask };
+    }
+
+    // ── Main update ───────────────────────────────────────────────────────────
+    function update(animMode = 'none') {
+      const {
+        T, k, topP, minP, typP, penalty,
+        tempProbs, topkProbs, finalProbs,
+        topkMask, toppMask, minpMask, typMask
+      } = runPipeline();
+
+      // Slider labels
+      $('temp-val').textContent    = T.toFixed(2);
+      $('topk-val').textContent    = k === N ? `${N} (off)` : String(k);
+      $('topp-val').textContent    = topP >= 1.0 ? '1.00 (off)' : topP.toFixed(2);
+      $('minp-val').textContent    = minP === 0   ? '0.00 (off)' : minP.toFixed(2);
+      $('typp-val').textContent    = typP >= 1.0  ? '1.00 (off)' : typP.toFixed(2);
+      $('penalty-val').textContent = penalty <= 1.0 ? '1.00 (off)' : penalty.toFixed(2);
+
+      // Survivor counts
+      const topkCount  = topkMask.filter(Boolean).length;
+      const toppCount  = toppMask.filter(Boolean).length;
+      const minpCount  = minpMask.filter(Boolean).length;
+      const finalCount = typMask.filter(Boolean).length;
+
+      // Chart dataset 1: after rep penalty + temp (orange for penalized tokens)
+      chart.data.datasets[1].data = tempProbs;
+      chart.data.datasets[1].backgroundColor = tempProbs.map((_, i) =>
+        history.has(i) ? CLRS.tempPen : CLRS.temp
+      );
+
+      // Chart dataset 2: after top-k
+      chart.data.datasets[2].data = topkProbs;
+      chart.data.datasets[2].backgroundColor = topkMask.map((kept, i) => {
+        if (!kept) return CLRS.topkOff;
+        return history.has(i) ? CLRS.topkPen : CLRS.topkOn;
+      });
+
+      // Chart dataset 3: final
+      chart.data.datasets[3].data = finalProbs;
+      chart.data.datasets[3].backgroundColor = typMask.map((kept, i) => {
+        if (!kept) return CLRS.finalOff;
+        return history.has(i) ? CLRS.finalPen : CLRS.finalOn;
+      });
+
+      chart.update(animMode);
+
+      // Pipeline cards
+      setCard('card-penalty',
+        penalty > 1.0 && history.size > 0,
+        penalty <= 1.0
+          ? 'Inactive (1.0).'
+          : history.size === 0
+            ? `Factor ${penalty.toFixed(2)}, no history yet.`
+            : `Factor ${penalty.toFixed(2)}, ${history.size} token${history.size > 1 ? 's' : ''} penalized.`
+      );
+      setCard('card-temp',
+        T !== 1.0,
+        T < 1 ? `÷ ${T.toFixed(2)} → sharper.` : T > 1 ? `÷ ${T.toFixed(2)} → flatter.` : '÷ 1.0 → identity.'
+      );
+      setCard('card-topk',
+        k < N,
+        k === N ? `All ${N} tokens kept.` : `Top ${k} kept, ${N - topkCount} cut.`
+      );
+      setCard('card-topp',
+        topP < 1.0,
+        topP >= 1.0 ? 'p=1.0, all pass.' : `p=${topP.toFixed(2)}, ${toppCount} in nucleus.`
+      );
+      setCard('card-minp',
+        minP > 0,
+        minP === 0 ? '0.0, disabled.' : `≥ ${(minP * 100).toFixed(0)}% of max → ${minpCount} kept.`
+      );
+      setCard('card-typp',
+        typP < 1.0,
+        typP >= 1.0 ? 'p=1.0, all pass.' : `p=${typP.toFixed(2)}, ${finalCount} most typical.`
+      );
+
+      // Result and history
+      renderCandidates(finalProbs);
+      renderHistoryChips(penalty);
+    }
+
+    // ── Event listeners ───────────────────────────────────────────────────────
+    [tempSlider, topkSlider, toppSlider, minpSlider, typpSlider, penaltySlider].forEach(sl => {
+      sl.addEventListener('input',  () => update('none'));
+      sl.addEventListener('change', () => update('active'));
+    });
+
+    $('resample-btn').addEventListener('click', () => {
+      const { finalProbs } = runPipeline();
+      const idx = sampleFrom(finalProbs);
+      history.add(idx);
+      sampleLog.unshift(idx);
+      if (sampleLog.length > 5) sampleLog.pop();
+      renderSampleLog();
+      update('active');
+    });
+
+    $('clear-history-btn').addEventListener('click', () => {
+      history.clear();
+      sampleLog.length = 0;
+      renderSampleLog();
+      update('active');
+    });
+
+    $('reset-btn').addEventListener('click', () => {
+      tempSlider.value    = 1;
+      topkSlider.value    = 12;
+      toppSlider.value    = 1;
+      minpSlider.value    = 0;
+      typpSlider.value    = 1;
+      penaltySlider.value = 1;
+      history.clear();
+      sampleLog.length = 0;
+      renderSampleLog();
+      update('active');
+    });
+
+    // ── Init ──────────────────────────────────────────────────────────────────
+    renderSampleLog();
+    update('active');
+  </script>
+</body>
+</html>
